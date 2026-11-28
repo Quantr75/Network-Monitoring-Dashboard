@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network Monitoring Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#f4f6f9; --card:#fff; --text:#1c2430; --muted:#6b7686; --up:#16a34a; --down:#dc2626; --warn:#d97706; --line:#e3e8ef; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f141b; --card:#18202b; --text:#e6ebf2; --muted:#8c97a8; --line:#273141; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,sans-serif; background:var(--bg); color:var(--text); padding:20px; }
+  h1 { margin:0 0 16px; font-size:22px; }
+  .grid { display:grid; gap:16px; }
+  .cards { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+  .two { grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); margin-top:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card h3 { margin:0 0 8px; font-size:13px; color:var(--muted); font-weight:600; text-transform:uppercase; }
+  .big { font-size:28px; font-weight:700; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th,td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); }
+  .badge { padding:2px 8px; border-radius:99px; color:#fff; font-size:12px; }
+  .up { background:var(--up); } .down { background:var(--down); }
+  .alert { padding:6px 0; border-bottom:1px solid var(--line); font-size:13px; }
+  .critical { color:var(--down); } .warning { color:var(--warn); } .info { color:var(--up); }
+  form { display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; }
+  input,select,button { padding:6px 8px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--text); }
+  button { cursor:pointer; background:#2563eb; color:#fff; border:0; }
+  button.del { background:var(--down); padding:2px 8px; }
+  .scroll { overflow-x:auto; max-height:240px; overflow-y:auto; }
+</style>
+</head>
+<body>
+<h1>Network Monitoring Dashboard</h1>
+
+<div class="grid cards">
+  <div class="card"><h3>Hosts Up</h3><div class="big" id="kUp">-</div></div>
+  <div class="card"><h3>Hosts Down</h3><div class="big" id="kDown">-</div></div>
+  <div class="card"><h3>Avg Latency</h3><div class="big" id="kLat">-</div></div>
+  <div class="card"><h3>Download</h3><div class="big" id="kRx">-</div></div>
+  <div class="card"><h3>Upload</h3><div class="big" id="kTx">-</div></div>
+</div>
+
+<div class="grid two">
+  <div class="card"><h3>Latency (ms)</h3><canvas id="latChart" height="160"></canvas></div>
+  <div class="card"><h3>Bandwidth (KB/s)</h3><canvas id="bwChart" height="160"></canvas></div>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h3>Monitored Targets</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Name</th><th>Host</th><th>Status</th><th>Now</th><th>Avg</th><th>Min/Max</th><th>Loss</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <form id="addForm">
+      <input id="fName" placeholder="Name" required>
+      <input id="fHost" placeholder="Host / IP" required>
+      <select id="fType"><option value="ping">Ping</option><option value="tcp">TCP port</option></select>
+      <input id="fPort" placeholder="Port" size="5">
+      <button>Add</button>
+    </form>
+  </div>
+  <div class="card"><h3>Alerts</h3><div class="scroll" id="alerts"></div></div>
+</div>
+
+<script>
+const colors = ['#2563eb','#16a34a','#d97706','#9333ea','#dc2626','#0891b2','#db2777'];
+const latChart = new Chart(document.getElementById('latChart'), { type:'line', data:{labels:[],datasets:[]}, options:{animation:false,spanGaps:false,elements:{point:{radius:0}}} });
+const bwChart = new Chart(document.getElementById('bwChart'), { type:'line',
+  data:{labels:[],datasets:[{label:'Download',data:[],borderColor:'#2563eb',fill:false},{label:'Upload',data:[],borderColor:'#d97706',fill:false}]},
+  options:{animation:false,elements:{point:{radius:0}}} });
+
+const fmt = (t) => new Date(t).toLocaleTimeString();
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function refresh() {
+  const d = await (await fetch('/api/status')).json();
+  const ups = d.targets.filter(t => t.up === true).length;
+  const downs = d.targets.filter(t => t.up === false).length;
+  const lats = d.targets.filter(t => t.latency != null).map(t => t.latency);
+  const lastBw = d.traffic[d.traffic.length-1] || {rx:0,tx:0};
+  kUp.textContent = ups; kDown.textContent = downs;
+  kLat.textContent = lats.length ? (lats.reduce((a,b)=>a+b,0)/lats.length).toFixed(0)+' ms' : '-';
+  kRx.textContent = lastBw.rx+' KB/s'; kTx.textContent = lastBw.tx+' KB/s';
+
+  rows.innerHTML = d.targets.map(t => `<tr>
+    <td>${esc(t.name)}</td><td>${esc(t.host)}${t.port?':'+t.port:''}</td>
+    <td><span class="badge ${t.up?'up':'down'}">${t.up===null?'...':t.up?'UP':'DOWN'}</span></td>
+    <td>${t.latency ?? '-'}</td><td>${t.avg ?? '-'}</td><td>${t.min ?? '-'}/${t.max ?? '-'}</td><td>${t.loss}%</td>
+    <td><button class="del" onclick="del(${t.id})">x</button></td></tr>`).join('');
+
+  alertsEl.innerHTML = d.alerts.length ? d.alerts.map(a => `<div class="alert ${a.level}">[${fmt(a.t)}] ${esc(a.message)}</div>`).join('') : '<div class="alert">No alerts</div>';
+
+  const longest = d.targets.reduce((m,t)=> t.history.length>m.history.length?t:m, {history:[]});
+  latChart.data.labels = longest.history.map(p => fmt(p.t));
+  latChart.data.datasets = d.targets.map((t,i) => ({ label:t.name, data:t.history.map(p=>p.latency), borderColor:colors[i%colors.length], fill:false, tension:.2 }));
+  latChart.update();
+
+  bwChart.data.labels = d.traffic.map(p => fmt(p.t));
+  bwChart.data.datasets[0].data = d.traffic.map(p => p.rx);
+  bwChart.data.datasets[1].data = d.traffic.map(p => p.tx);
+  bwChart.update();
+}
+const alertsEl = document.getElementById('alerts');
+const rows = document.getElementById('rows');
+
+async function del(id){ await fetch('/api/targets/'+id,{method:'DELETE'}); refresh(); }
+document.getElementById('addForm').onsubmit = async (e) => {
+  e.preventDefault();
+  await fetch('/api/targets',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:fName.value,host:fHost.value,type:fType.value,port:fPort.value})});
+  e.target.reset(); refresh();
+};
+refresh(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>
