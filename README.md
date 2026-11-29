@@ -19,4 +19,3 @@ Detect and report network faults automatically.
 
 Technologies: Node.js, Express, systeminformation, Chart.js, HTML/CSS/JavaScript.
 
-I can expand this into a full report section (with objectives, scope, and architecture) or turn it into slides if you need them.
